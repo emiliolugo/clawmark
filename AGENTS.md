@@ -38,6 +38,23 @@ The full phased implementation plan (architecture, types, security rules, milest
 
 **Parse harness results narrowly.** For v1, `report` reads `<out>/harness/a.json` and `<out>/harness/b.json` and treats their `resolved_ids` arrays as the only source of truth. Do not parse alternate SWE-bench output schemas unless PLAN.md changes.
 
+## CI — run before pushing or creating a PR
+
+CI (`.github/workflows/ci.yml`) gates every PR and is stricter than a plain `cargo test`. Run the same commands locally and get them green before pushing:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-features --locked
+cargo build --release --locked
+```
+
+Notes:
+
+- `cargo fmt --check` is the first CI step; a single unformatted line fails the whole job. Run `cargo fmt` after editing.
+- Clippy runs with `-D warnings` at the crate's `pedantic` level, across all targets and features — default-build clean is not enough.
+- A separate job builds with the MSRV pinned in `Cargo.toml` (`rust-version`); avoid features newer than that toolchain.
+
 ## Quick orientation
 
 - Language: Rust (edition 2021)
