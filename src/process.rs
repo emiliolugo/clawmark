@@ -36,10 +36,7 @@ pub fn run_with_timeout(
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "{program} timed out after {}s",
-                        timeout.as_secs()
-                    ));
+                    return Err(format!("{program} timed out after {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
