@@ -3,18 +3,19 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{AgentBackend, ValidatedRunArgs, ValidatedVariant};
+use crate::process::run_with_timeout;
 use crate::report;
 use crate::results::{
     append_run_record, harness_path, harness_raw_path, load_run_records, predictions_path,
-    write_atomic_json, write_predictions_jsonl, SwebenchPrediction, VariantManifestEntry,
-    RUN_RECORDS_FILE, SCHEMA_VERSION, VARIANTS_FILE,
+    write_atomic_json, write_predictions_jsonl, VariantManifestEntry, RUN_RECORDS_FILE,
+    SCHEMA_VERSION, VARIANTS_FILE,
 };
 use crate::sandbox;
 use crate::swebench::{self, Prediction, TaskInstance, SMOKE_INSTANCE_IDS};
@@ -185,10 +186,7 @@ async fn run_variant(
                 append_run_record(&run_records, &record)?;
             }
 
-            predictions
-                .lock()
-                .await
-                .push(SwebenchPrediction::from(&record.prediction));
+            predictions.lock().await.push(record.prediction);
 
             Ok::<(), String>(())
         });
@@ -300,49 +298,6 @@ pub fn run_single(
     })
 }
 
-/// Spawn `program` in `cwd` with the given argv, enforcing a wall-clock timeout.
-///
-/// Returns the collected output on completion, or an error string describing a
-/// spawn failure, wait failure, or timeout. The error string is prefixed with
-/// `<program> failed: ...` / `<program> timed out ...` so callers can surface it
-/// directly as a per-task error.
-fn run_process_with_timeout(
-    program: &str,
-    argv: &[OsString],
-    cwd: &Path,
-    timeout_secs: u64,
-) -> Result<std::process::Output, String> {
-    let mut child = Command::new(program)
-        .args(argv)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{program} failed: failed to spawn {program}: {e}"))?;
-
-    let timeout = Duration::from_secs(timeout_secs);
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{program} timed out after {timeout_secs}s"));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => return Err(format!("{program} failed: error waiting for process: {e}")),
-        }
-    }
-
-    child
-        .wait_with_output()
-        .map_err(|e| format!("{program} failed: {e}"))
-}
-
 fn invoke_claude(
     workspace_path: &Path,
     model: &str,
@@ -350,7 +305,8 @@ fn invoke_claude(
     timeout_secs: u64,
 ) -> AgentOutcome {
     let argv = claude_argv(model, workspace_path, problem_statement);
-    let output = match run_process_with_timeout("claude", &argv, workspace_path, timeout_secs) {
+    let timeout = Duration::from_secs(timeout_secs);
+    let output = match run_with_timeout("claude", &argv, Some(workspace_path), timeout) {
         Ok(output) => output,
         Err(e) => return AgentOutcome::Other(e),
     };
@@ -376,8 +332,8 @@ fn invoke_cursor(
     timeout_secs: u64,
 ) -> AgentOutcome {
     let argv = cursor_argv(model, problem_statement);
-    let output = match run_process_with_timeout("cursor-agent", &argv, workspace_path, timeout_secs)
-    {
+    let timeout = Duration::from_secs(timeout_secs);
+    let output = match run_with_timeout("cursor-agent", &argv, Some(workspace_path), timeout) {
         Ok(output) => output,
         Err(e) => return AgentOutcome::Other(e),
     };
@@ -481,33 +437,18 @@ fn parse_claude_usage(stdout: &[u8]) -> ClaudeUsage {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(stdout) else {
         return ClaudeUsage::default();
     };
-    let input_tokens = v
-        .get("usage")
-        .and_then(|u| u.get("input_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = v
-        .get("usage")
-        .and_then(|u| u.get("output_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cache_read_input_tokens = v
-        .get("usage")
-        .and_then(|u| u.get("cache_read_input_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cache_creation_input_tokens = v
-        .get("usage")
-        .and_then(|u| u.get("cache_creation_input_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cost_usd = v.get("total_cost_usd").and_then(serde_json::Value::as_f64);
+    let usage = |key: &str| {
+        v.get("usage")
+            .and_then(|u| u.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
     ClaudeUsage {
-        input_tokens,
-        output_tokens,
-        cache_read_input_tokens,
-        cache_creation_input_tokens,
-        cost_usd,
+        input_tokens: usage("input_tokens"),
+        output_tokens: usage("output_tokens"),
+        cache_read_input_tokens: usage("cache_read_input_tokens"),
+        cache_creation_input_tokens: usage("cache_creation_input_tokens"),
+        cost_usd: v.get("total_cost_usd").and_then(serde_json::Value::as_f64),
     }
 }
 
@@ -713,40 +654,6 @@ mod tests {
         let stable = harness_path(dir.path(), "a");
         let contents = fs::read_to_string(stable).expect("read stable");
         assert!(contents.contains("astropy__astropy-12907"));
-    }
-
-    #[test]
-    fn run_process_with_timeout_kills_overrunning_process() {
-        // `sleep 30` far exceeds the 1s budget, so it must be killed and
-        // reported as a timeout rather than blocking for the full duration.
-        let argv = vec![OsString::from("30")];
-        let started = Instant::now();
-        let result = run_process_with_timeout("sleep", &argv, Path::new("."), 1);
-        let elapsed = started.elapsed();
-
-        let err = result.expect_err("sleep 30 should time out under a 1s budget");
-        assert!(err.contains("timed out"), "unexpected error: {err}");
-        assert!(
-            elapsed < Duration::from_secs(10),
-            "timeout should fire promptly, took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn run_process_with_timeout_returns_output_for_fast_process() {
-        let argv = vec![OsString::from("clawmark-ok")];
-        let output = run_process_with_timeout("echo", &argv, Path::new("."), 30)
-            .expect("echo should complete within budget");
-        assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("clawmark-ok"));
-    }
-
-    #[test]
-    fn run_process_with_timeout_reports_spawn_failure() {
-        let err =
-            run_process_with_timeout("clawmark-nonexistent-binary-xyz", &[], Path::new("."), 5)
-                .expect_err("spawning a missing binary should fail");
-        assert!(err.contains("failed to spawn"), "unexpected error: {err}");
     }
 
     #[test]

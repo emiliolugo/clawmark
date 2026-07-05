@@ -20,23 +20,6 @@ pub const VARIANTS_FILE: &str = "variants.json";
 pub const V1_HARNESS_A_FILE: &str = "harness/a.json";
 pub const V1_HARNESS_B_FILE: &str = "harness/b.json";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SwebenchPrediction {
-    pub instance_id: String,
-    pub model_patch: String,
-    pub model_name_or_path: String,
-}
-
-impl From<&Prediction> for SwebenchPrediction {
-    fn from(prediction: &Prediction) -> Self {
-        Self {
-            instance_id: prediction.instance_id.clone(),
-            model_patch: prediction.model_patch.clone(),
-            model_name_or_path: prediction.model_name_or_path.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HarnessResult {
     pub resolved_ids: Vec<String>,
@@ -58,28 +41,33 @@ pub fn variant_hash(contents: &[u8]) -> String {
     hex::encode(digest)
 }
 
-pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create parent directory {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-
+/// Write to `path` atomically: create its parent, write into a temp file in
+/// the same directory via `write`, then persist over `path`.
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut NamedTempFile) -> Result<(), String>,
+) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("output path {} has no parent", path.display()))?;
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("failed to create parent directory {}: {e}", dir.display()))?;
+
     let mut temp = NamedTempFile::new_in(dir)
         .map_err(|e| format!("failed to create temp file in {}: {e}", dir.display()))?;
-    serde_json::to_writer_pretty(&mut temp, value)
-        .map_err(|e| format!("failed to serialize JSON for {}: {e}", path.display()))?;
-    temp.write_all(b"\n")
-        .map_err(|e| format!("failed to finalize JSON for {}: {e}", path.display()))?;
+    write(&mut temp)?;
     temp.persist(path)
         .map_err(|e| format!("failed to write {}: {}", path.display(), e.error))?;
     Ok(())
+}
+
+pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_atomic(path, |temp| {
+        serde_json::to_writer_pretty(&mut *temp, value)
+            .map_err(|e| format!("failed to serialize JSON for {}: {e}", path.display()))?;
+        temp.write_all(b"\n")
+            .map_err(|e| format!("failed to finalize JSON for {}: {e}", path.display()))
+    })
 }
 
 pub fn append_jsonl_line(path: &Path, line: &str) -> Result<(), String> {
@@ -107,35 +95,16 @@ pub fn append_run_record(path: &Path, record: &RunRecord) -> Result<(), String> 
     append_jsonl_line(path, &line)
 }
 
-pub fn write_predictions_jsonl(
-    path: &Path,
-    predictions: &[SwebenchPrediction],
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create parent directory {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("predictions path {} has no parent", path.display()))?;
-    let mut temp = NamedTempFile::new_in(dir)
-        .map_err(|e| format!("failed to create temp file in {}: {e}", dir.display()))?;
-
-    for prediction in predictions {
-        let line = serde_json::to_string(prediction)
-            .map_err(|e| format!("failed to serialize prediction: {e}"))?;
-        writeln!(temp, "{line}")
-            .map_err(|e| format!("failed to write predictions to temp file: {e}"))?;
-    }
-
-    temp.persist(path)
-        .map_err(|e| format!("failed to write {}: {}", path.display(), e.error))?;
-    Ok(())
+pub fn write_predictions_jsonl(path: &Path, predictions: &[Prediction]) -> Result<(), String> {
+    write_atomic(path, |temp| {
+        for prediction in predictions {
+            let line = serde_json::to_string(prediction)
+                .map_err(|e| format!("failed to serialize prediction: {e}"))?;
+            writeln!(temp, "{line}")
+                .map_err(|e| format!("failed to write predictions to temp file: {e}"))?;
+        }
+        Ok(())
+    })
 }
 
 pub fn load_run_records(path: &Path) -> Result<Vec<RunRecord>, String> {
@@ -164,33 +133,8 @@ pub fn load_run_records(path: &Path) -> Result<Vec<RunRecord>, String> {
 pub fn load_harness_results(path: &Path) -> Result<HarnessResult, String> {
     let file = File::open(path)
         .map_err(|e| format!("failed to open harness result {}: {e}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_reader(file)
-        .map_err(|e| format!("failed to parse harness result {}: {e}", path.display()))?;
-
-    let resolved_ids = value
-        .get("resolved_ids")
-        .ok_or_else(|| format!("harness result {} is missing resolved_ids", path.display()))?
-        .as_array()
-        .ok_or_else(|| {
-            format!(
-                "harness result {} has non-array resolved_ids",
-                path.display()
-            )
-        })?
-        .iter()
-        .map(|item| {
-            item.as_str()
-                .ok_or_else(|| {
-                    format!(
-                        "harness result {} has non-string resolved_ids entry",
-                        path.display()
-                    )
-                })
-                .map(str::to_string)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(HarnessResult { resolved_ids })
+    serde_json::from_reader(file)
+        .map_err(|e| format!("failed to parse harness result {}: {e}", path.display()))
 }
 
 pub fn load_variants_manifest(path: &Path) -> Result<Vec<VariantManifestEntry>, String> {
@@ -224,7 +168,7 @@ pub fn write_minimum_valid_dir(out: &Path) -> Result<(), String> {
     for label in ["a", "b"] {
         let prediction = SMOKE_INSTANCE_IDS
             .iter()
-            .map(|instance_id| SwebenchPrediction {
+            .map(|instance_id| Prediction {
                 instance_id: (*instance_id).to_string(),
                 model_patch: String::new(),
                 model_name_or_path: format!("clawmark/{label}"),
@@ -254,15 +198,14 @@ mod tests {
     fn write_predictions_jsonl_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("predictions/a.jsonl");
-        let predictions = vec![SwebenchPrediction {
+        let predictions = vec![Prediction {
             instance_id: "astropy__astropy-12907".to_string(),
             model_patch: String::new(),
             model_name_or_path: "clawmark/a".to_string(),
         }];
         write_predictions_jsonl(&path, &predictions).expect("write predictions");
         let contents = fs::read_to_string(&path).expect("read predictions");
-        let parsed: SwebenchPrediction =
-            serde_json::from_str(contents.trim()).expect("parse prediction");
+        let parsed: Prediction = serde_json::from_str(contents.trim()).expect("parse prediction");
         assert_eq!(parsed, predictions[0]);
     }
 
@@ -292,8 +235,7 @@ mod tests {
                 .collect();
             assert_eq!(lines.len(), SMOKE_INSTANCE_IDS.len());
             for line in lines {
-                let parsed: SwebenchPrediction =
-                    serde_json::from_str(line).expect("parse prediction");
+                let parsed: Prediction = serde_json::from_str(line).expect("parse prediction");
                 assert!(parsed.model_patch.is_empty());
                 assert_eq!(parsed.model_name_or_path, format!("clawmark/{label}"));
             }

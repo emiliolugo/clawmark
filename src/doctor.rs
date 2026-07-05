@@ -1,6 +1,8 @@
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use crate::process::run_with_timeout;
 
 const DOCKER_REGISTRY_HOST: &str = "registry-1.docker.io";
 const DOCKER_REGISTRY_PORT: u16 = 443;
@@ -47,7 +49,7 @@ pub fn collect_check_results() -> Vec<CheckResult> {
 }
 
 fn check_docker_running() -> CheckResult {
-    match run_command_with_timeout(&["docker", "info"], Duration::from_secs(10)) {
+    match run_with_timeout("docker", &["info"], None, Duration::from_secs(10)) {
         Ok(output) if output.status.success() => pass("Docker running", "docker info succeeded"),
         _ => fail(
             "Docker running",
@@ -57,14 +59,9 @@ fn check_docker_running() -> CheckResult {
 }
 
 fn check_claude_present() -> CheckResult {
-    match run_command_with_timeout(&["claude", "--version"], Duration::from_secs(5)) {
-        Ok(output)
-            if output.status.success()
-                && !stdout_text(&output).trim().is_empty() =>
-        {
-            pass("Claude CLI present", stdout_text(&output).trim())
-        }
-        _ => warn(
+    match timed_success_stdout("claude", &["--version"], Duration::from_secs(5)) {
+        Some(version) => pass("Claude CLI present", &version),
+        None => warn(
             "Claude CLI present",
             "Claude CLI not found. Required only for the claude backend. Install from https://claude.ai/download and ensure it is on PATH.",
         ),
@@ -72,14 +69,13 @@ fn check_claude_present() -> CheckResult {
 }
 
 fn check_claude_authenticated() -> CheckResult {
-    match run_command_with_timeout(
-        &["claude", "-p", "--output-format", "text", "ping"],
+    match timed_success_stdout(
+        "claude",
+        &["-p", "--output-format", "text", "ping"],
         Duration::from_secs(15),
     ) {
-        Ok(output) if output.status.success() && !stdout_text(&output).trim().is_empty() => {
-            pass("Claude authenticated", "claude ping succeeded")
-        }
-        _ => warn(
+        Some(_) => pass("Claude authenticated", "claude ping succeeded"),
+        None => warn(
             "Claude authenticated",
             "Claude CLI is not authenticated. Required only for the claude backend. Run `claude` interactively to log in.",
         ),
@@ -87,11 +83,9 @@ fn check_claude_authenticated() -> CheckResult {
 }
 
 fn check_cursor_present() -> CheckResult {
-    match run_command_with_timeout(&["cursor-agent", "--version"], Duration::from_secs(5)) {
-        Ok(output) if output.status.success() && !stdout_text(&output).trim().is_empty() => {
-            pass("Cursor CLI present", stdout_text(&output).trim())
-        }
-        _ => warn(
+    match timed_success_stdout("cursor-agent", &["--version"], Duration::from_secs(5)) {
+        Some(version) => pass("Cursor CLI present", &version),
+        None => warn(
             "Cursor CLI present",
             "cursor-agent not found. Required only for the cursor backend. Install the Cursor CLI and ensure it is on PATH.",
         ),
@@ -99,11 +93,9 @@ fn check_cursor_present() -> CheckResult {
 }
 
 fn check_cursor_authenticated() -> CheckResult {
-    match run_command_with_timeout(&["cursor-agent", "status"], Duration::from_secs(15)) {
-        Ok(output) if output.status.success() && !stdout_text(&output).trim().is_empty() => {
-            pass("Cursor authenticated", "cursor-agent status succeeded")
-        }
-        _ => warn(
+    match timed_success_stdout("cursor-agent", &["status"], Duration::from_secs(15)) {
+        Some(_) => pass("Cursor authenticated", "cursor-agent status succeeded"),
+        None => warn(
             "Cursor authenticated",
             "cursor-agent is not authenticated. Required only for the cursor backend. Run `cursor-agent login` (or set CURSOR_API_KEY).",
         ),
@@ -133,14 +125,13 @@ fn check_python_version() -> CheckResult {
 }
 
 fn check_swebench_version() -> CheckResult {
-    match Command::new("python3")
-        .args(["-c", "import swebench; print(swebench.__version__)"])
-        .output()
-    {
-        Ok(output) if output.status.success() && !stdout_text(&output).trim().is_empty() => {
-            pass("swebench", stdout_text(&output).trim())
-        }
-        _ => fail(
+    match success_stdout(
+        Command::new("python3")
+            .args(["-c", "import swebench; print(swebench.__version__)"])
+            .output(),
+    ) {
+        Some(version) => pass("swebench", &version),
+        None => fail(
             "swebench",
             "swebench required. Install: python3 -m pip install --upgrade swebench",
         ),
@@ -148,8 +139,10 @@ fn check_swebench_version() -> CheckResult {
 }
 
 fn check_harness_cli() -> CheckResult {
-    match run_command_with_timeout(
-        &["python3", "-m", "swebench.harness.run_evaluation", "--help"],
+    match run_with_timeout(
+        "python3",
+        &["-m", "swebench.harness.run_evaluation", "--help"],
+        None,
         Duration::from_secs(10),
     ) {
         Ok(output) if output.status.success() => {
@@ -200,14 +193,13 @@ fn registry_reachable(timeout: Duration) -> Result<(), String> {
 }
 
 fn check_swebench_docker_image() -> CheckResult {
-    match Command::new("docker")
-        .args(["images", "-q", "swebench/sweb.eval.x86_64"])
-        .output()
-    {
-        Ok(output) if output.status.success() && !stdout_text(&output).trim().is_empty() => {
-            pass("SWE-bench Docker image", "image present")
-        }
-        _ => CheckResult {
+    match success_stdout(
+        Command::new("docker")
+            .args(["images", "-q", "swebench/sweb.eval.x86_64"])
+            .output(),
+    ) {
+        Some(_) => pass("SWE-bench Docker image", "image present"),
+        None => CheckResult {
             name: "SWE-bench Docker image",
             status: CheckStatus::Warn,
             message: "SWE-bench Docker image not pulled. First run will pull it (may take time)."
@@ -216,35 +208,19 @@ fn check_swebench_docker_image() -> CheckResult {
     }
 }
 
-fn run_command_with_timeout(argv: &[&str], timeout: Duration) -> Result<Output, String> {
-    let program = argv
-        .first()
-        .ok_or_else(|| "command argv cannot be empty".to_string())?;
-    let mut child = Command::new(program)
-        .args(&argv[1..])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to spawn {program}: {e}"))?;
-
-    let started = Instant::now();
-    loop {
-        if child
-            .try_wait()
-            .map_err(|e| format!("failed to wait on {program}: {e}"))?
-            .is_some()
-        {
-            return child
-                .wait_with_output()
-                .map_err(|e| format!("failed to collect output from {program}: {e}"));
-        }
-        if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("command timed out after {}s", timeout.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(50));
+/// Extract trimmed, non-empty stdout from a command that exited successfully.
+fn success_stdout<E>(output: Result<Output, E>) -> Option<String> {
+    let output = output.ok()?;
+    if !output.status.success() {
+        return None;
     }
+    let text = stdout_text(&output).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// `success_stdout` for commands run under a wall-clock timeout.
+fn timed_success_stdout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    success_stdout(run_with_timeout(program, args, None, timeout))
 }
 
 fn stdout_text(output: &Output) -> String {
