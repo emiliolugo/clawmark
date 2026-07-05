@@ -464,11 +464,11 @@ mod tests {
         path
     }
 
-    fn valid_alias_run_args(dir: &Path, a: PathBuf, b: PathBuf, out_name: &str) -> RunArgs {
+    fn base_run_args(out: PathBuf) -> RunArgs {
         RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
+            a: None,
+            b: None,
+            model: None,
             model_a: None,
             model_b: None,
             agent: None,
@@ -478,8 +478,17 @@ mod tests {
             variant_models: Vec::new(),
             variant_agents: Vec::new(),
             timeout_secs: 300,
-            out: dir.join(out_name),
+            out,
             parallel: None,
+        }
+    }
+
+    fn valid_alias_run_args(dir: &Path, a: PathBuf, b: PathBuf, out_name: &str) -> RunArgs {
+        RunArgs {
+            a: Some(a),
+            b: Some(b),
+            model: Some("sonnet".to_string()),
+            ..base_run_args(dir.join(out_name))
         }
     }
 
@@ -537,20 +546,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
             model: Some("   ".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -564,20 +561,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
             timeout_secs: 0,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -612,20 +597,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
             parallel: Some(0),
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -639,20 +612,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
             parallel: Some(1),
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let validated = args.validate_with_cwd(dir.path()).expect("should accept 1");
         assert_eq!(validated.parallel, 1);
@@ -663,22 +624,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
-        let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
-        };
+        let args = valid_alias_run_args(dir.path(), a, b, "out");
         let validated = args
             .validate_with_cwd(dir.path())
             .expect("validation should succeed");
@@ -692,20 +638,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
             model_b: Some("haiku".to_string()),
-            agent: None,
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let validated = args
             .validate_with_cwd(dir.path())
@@ -733,20 +667,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
             agent_b: Some("cursor".to_string()),
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let validated = args
             .validate_with_cwd(dir.path())
@@ -761,23 +683,13 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("alpha={}", a.display()),
                 format!("beta={}", b.display()),
             ],
             variant_models: vec!["alpha=sonnet".to_string(), "beta=haiku".to_string()],
             variant_agents: vec!["beta=cursor".to_string()],
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let validated = args
             .validate_with_cwd(dir.path())
@@ -792,20 +704,8 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a),
-            b: Some(b),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
             agent: Some("codex".to_string()),
-            agent_a: None,
-            agent_b: None,
-            variants: Vec::new(),
-            variant_models: Vec::new(),
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -837,20 +737,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let a = write_file(dir.path(), "a.md", "a");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![format!("alpha={}", a.display())],
             variant_models: vec!["alpha=sonnet".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -864,23 +753,12 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("alpha={}", a.display()),
                 format!("alpha={}", b.display()),
             ],
             variant_models: vec!["alpha=sonnet".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -893,23 +771,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let a = write_file(dir.path(), "a.md", "a");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("alpha={}", a.display()),
                 format!("beta={}", a.display()),
             ],
             variant_models: vec!["alpha=sonnet".to_string(), "beta=haiku".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -923,23 +790,12 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("Alpha={}", a.display()),
                 format!("beta={}", b.display()),
             ],
             variant_models: vec!["Alpha=sonnet".to_string(), "beta=haiku".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -953,23 +809,12 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: None,
-            b: None,
-            model: None,
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("alpha={}", a.display()),
                 format!("beta={}", b.display()),
             ],
             variant_models: vec!["alpha=sonnet".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..base_run_args(dir.path().join("out"))
         };
         let err = args
             .validate_with_cwd(dir.path())
@@ -983,23 +828,12 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            a: Some(a.clone()),
-            b: Some(b.clone()),
-            model: Some("sonnet".to_string()),
-            model_a: None,
-            model_b: None,
-            agent: None,
-            agent_a: None,
-            agent_b: None,
             variants: vec![
                 format!("alpha={}", a.display()),
                 format!("beta={}", b.display()),
             ],
             variant_models: vec!["alpha=sonnet".to_string(), "beta=haiku".to_string()],
-            variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out: dir.path().join("out"),
-            parallel: None,
+            ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
             .validate_with_cwd(dir.path())

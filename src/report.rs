@@ -117,15 +117,11 @@ pub fn aggregate_report(
     }
 
     let mut summaries = Vec::with_capacity(variants.len());
-    for (label, model) in variants {
+    for (variant_idx, (label, model)) in variants.iter().enumerate() {
+        // `per_task` rows share the variant order of `variants`/`harnesses`.
         let resolved = per_task
             .iter()
-            .filter(|row| {
-                row.resolved
-                    .iter()
-                    .enumerate()
-                    .any(|(idx, val)| variants[idx].0 == *label && *val)
-            })
+            .filter(|row| row.resolved[variant_idx])
             .count();
         let resolve_rate = usize_to_f64(resolved) / usize_to_f64(total_tasks);
 

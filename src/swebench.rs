@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -49,23 +48,6 @@ pub fn load_task_instances_from_str(contents: &str) -> Result<Vec<TaskInstance>,
             continue;
         }
         let instance: TaskInstance = serde_json::from_str(line)
-            .map_err(|e| format!("invalid TaskInstance JSON on line {}: {e}", line_no + 1))?;
-        instances.push(instance);
-    }
-    Ok(instances)
-}
-
-pub fn load_task_instances_jsonl(path: &Path) -> Result<Vec<TaskInstance>, String> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("failed to open dataset {}: {e}", path.display()))?;
-    let reader = BufReader::new(file);
-    let mut instances = Vec::new();
-    for (line_no, line) in reader.lines().enumerate() {
-        let line = line.map_err(|e| format!("failed to read line {}: {e}", line_no + 1))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let instance: TaskInstance = serde_json::from_str(&line)
             .map_err(|e| format!("invalid TaskInstance JSON on line {}: {e}", line_no + 1))?;
         instances.push(instance);
     }
