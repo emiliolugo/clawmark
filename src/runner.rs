@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{AgentBackend, ValidatedRunArgs, ValidatedVariant};
 use crate::process::run_with_timeout;
+use crate::progress::Progress;
 use crate::report;
 use crate::results::{
     append_run_record, harness_path, harness_raw_path, load_run_records, predictions_path,
@@ -105,10 +106,20 @@ pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), String> {
     write_atomic_json(&args.out.join(VARIANTS_FILE), &manifest)?;
 
     let run_records = args.out.join(RUN_RECORDS_FILE);
+    let ticker = Progress::start(invocations);
+    let progress = ticker.handle();
     for variant in &args.variants {
-        run_variant(variant, &tasks, args, &run_records).await?;
+        progress.set_variant(&variant.label);
+        run_variant(variant, &tasks, args, &run_records, &progress).await?;
     }
+    ticker.finish();
+
+    eprintln!(
+        "running SWE-bench harness for {} variant(s)...",
+        args.variants.len()
+    );
     for variant in &args.variants {
+        eprintln!("[harness] {}", variant.label);
         invoke_harness(&variant.label, &args.out, args.timeout_secs)?;
     }
 
@@ -124,8 +135,8 @@ async fn run_variant(
     tasks: &[TaskInstance],
     args: &ValidatedRunArgs,
     run_records: &Path,
+    progress: &Progress,
 ) -> Result<(), String> {
-    println!("== variant {} ==", variant.label);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(args.parallel));
     let write_lock = Arc::new(tokio::sync::Mutex::new(()));
     let predictions = Arc::new(tokio::sync::Mutex::new(Vec::with_capacity(tasks.len())));
@@ -155,12 +166,12 @@ async fn run_variant(
         let model = model.clone();
         let run_records = run_records.clone();
         let variant_id = variant_id.clone();
-        let variant_label = variant_id.label.clone();
+        let progress = progress.clone();
 
         let handle = tokio::spawn(async move {
             let _permit = sem.acquire().await.expect("semaphore closed");
             let instance_id = task.instance_id.clone();
-            println!("[{variant_label}] {instance_id}");
+            progress.task_started(&instance_id);
 
             let record_result = tokio::task::spawn_blocking(move || {
                 run_single(
@@ -176,10 +187,7 @@ async fn run_variant(
             .await
             .map_err(|e| format!("task panicked: {e}"))?;
             let record = record_result?;
-
-            if let Some(err) = &record.error {
-                println!("[{variant_label}] {instance_id}: error: {err}");
-            }
+            progress.task_finished(&instance_id, record.error.as_deref());
 
             {
                 let _guard = write_lock.lock().await;
