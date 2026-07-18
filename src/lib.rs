@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod doctor;
 pub mod process;
+pub mod progress;
 pub mod report;
 pub mod results;
 pub mod runner;
