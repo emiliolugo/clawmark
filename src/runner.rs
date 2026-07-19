@@ -70,8 +70,29 @@ enum AgentOutcome {
     Other(String),
 }
 
-pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), String> {
-    let tasks = swebench::load_bundled_smoke_set()?;
+/// Discriminated error returned by [`run_all`].
+///
+/// `RunFailed` covers agent-invocation failures (authentication errors, task
+/// panics, IO errors writing run records). `HarnessFailed` covers failures in
+/// the SWE-bench harness phase (process launch, non-zero exit, missing output
+/// file, result-file parsing). The distinction lets `main` exit with the
+/// appropriate structured exit code (2 vs 3).
+#[derive(Debug)]
+pub enum RunError {
+    RunFailed(String),
+    HarnessFailed(String),
+}
+
+impl RunError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::RunFailed(m) | Self::HarnessFailed(m) => m,
+        }
+    }
+}
+
+pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), RunError> {
+    let tasks = swebench::load_bundled_smoke_set().map_err(RunError::RunFailed)?;
     let invocations = args.variants.len() * tasks.len();
     println!(
         "{} variants x {} tasks x 1 trial = {} agent invocations",
@@ -81,15 +102,15 @@ pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), String> {
     );
 
     fs::create_dir(&args.out).map_err(|e| {
-        format!(
+        RunError::RunFailed(format!(
             "failed to create output directory {}: {e}",
             args.out.display()
-        )
+        ))
     })?;
     fs::create_dir(args.out.join("predictions"))
-        .map_err(|e| format!("failed to create predictions directory: {e}"))?;
+        .map_err(|e| RunError::RunFailed(format!("failed to create predictions directory: {e}")))?;
     fs::create_dir(args.out.join("harness"))
-        .map_err(|e| format!("failed to create harness directory: {e}"))?;
+        .map_err(|e| RunError::RunFailed(format!("failed to create harness directory: {e}")))?;
 
     let manifest: Vec<VariantManifestEntry> = args
         .variants
@@ -103,14 +124,16 @@ pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), String> {
             agent: v.agent,
         })
         .collect();
-    write_atomic_json(&args.out.join(VARIANTS_FILE), &manifest)?;
+    write_atomic_json(&args.out.join(VARIANTS_FILE), &manifest).map_err(RunError::RunFailed)?;
 
     let run_records = args.out.join(RUN_RECORDS_FILE);
     let ticker = Progress::start(invocations);
     let progress = ticker.handle();
     for variant in &args.variants {
         progress.set_variant(&variant.label);
-        run_variant(variant, &tasks, args, &run_records, &progress).await?;
+        run_variant(variant, &tasks, args, &run_records, &progress)
+            .await
+            .map_err(RunError::RunFailed)?;
     }
     ticker.finish();
 
@@ -120,13 +143,15 @@ pub async fn run_all(args: &ValidatedRunArgs) -> Result<(), String> {
     );
     for variant in &args.variants {
         eprintln!("[harness] {}", variant.label);
-        invoke_harness(&variant.label, &args.out, args.timeout_secs)?;
+        invoke_harness(&variant.label, &args.out, args.timeout_secs)
+            .map_err(RunError::HarnessFailed)?;
     }
 
-    let computed = report::compute_report(&args.out)?;
+    let computed = report::compute_report(&args.out).map_err(RunError::HarnessFailed)?;
     report::render_terminal_table(&computed);
     print_failure_summary(&computed, &args.out);
-    report::write_report_json(&args.out, &computed)?;
+    report::write_report_json(&args.out, &computed).map_err(RunError::HarnessFailed)?;
+    report::write_status_file(&args.out, &computed).map_err(RunError::HarnessFailed)?;
     Ok(())
 }
 
@@ -680,5 +705,30 @@ mod tests {
         assert_eq!(variant.run_id(), "clawmark-gamma");
         let hash = crate::results::variant_hash(b"test");
         assert_eq!(hash.len(), 64);
+    }
+
+    #[test]
+    fn run_error_message_accessor() {
+        let e = RunError::RunFailed("agent timed out".to_string());
+        assert_eq!(e.message(), "agent timed out");
+        let e = RunError::HarnessFailed("harness exited with code 1".to_string());
+        assert_eq!(e.message(), "harness exited with code 1");
+    }
+
+    #[test]
+    fn run_error_variants_are_distinct() {
+        let run = RunError::RunFailed("r".to_string());
+        let harness = RunError::HarnessFailed("h".to_string());
+        // Verify the match arms are exhaustive and produce the right message.
+        let run_msg = match run {
+            RunError::RunFailed(m) => m,
+            RunError::HarnessFailed(_) => panic!("wrong variant"),
+        };
+        let harness_msg = match harness {
+            RunError::HarnessFailed(m) => m,
+            RunError::RunFailed(_) => panic!("wrong variant"),
+        };
+        assert_eq!(run_msg, "r");
+        assert_eq!(harness_msg, "h");
     }
 }
