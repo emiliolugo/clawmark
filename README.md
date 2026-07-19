@@ -88,6 +88,29 @@ cargo build --release
 ./target/release/clawmark run --a variants/a.md --b variants/b.md --model sonnet --timeout-secs 600 --out out
 ```
 
+## Config file (`clawmark.toml`)
+
+Place an optional `clawmark.toml` in your working directory to set defaults for any run. CLI flags always take precedence.
+
+```toml
+[variants]
+a = "variants/a.md"        # --a
+b = "variants/b.md"        # --b
+
+[run]
+model        = "sonnet"    # --model
+timeout_secs = 600         # --timeout-secs
+out          = "out"       # --out
+parallel     = 2           # --parallel
+# model_a, model_b, agent, agent_a, agent_b also supported
+
+[report]
+out          = "out"       # --out
+show_patches = false       # --show-patches
+```
+
+A missing `clawmark.toml` is fine — clawmark behaves exactly as without one. A malformed file is a hard error with a plain message.
+
 ## Documentation
 
 - [What it does](./docs/what-it-does.md)

@@ -21,6 +21,7 @@ tempfile = "=3.10.1"
 sha2 = "=0.10.8"
 hex = "=0.4.3"
 tokio = { version = "=1.40.0", features = ["rt-multi-thread", "sync"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -94,9 +94,9 @@ pub struct RunArgs {
     #[arg(long = "variant-agent")]
     pub variant_agents: Vec<String>,
     #[arg(long)]
-    pub timeout_secs: u64,
+    pub timeout_secs: Option<u64>,
     #[arg(long)]
-    pub out: PathBuf,
+    pub out: Option<PathBuf>,
     #[arg(long)]
     pub parallel: Option<u16>,
 }
@@ -104,7 +104,7 @@ pub struct RunArgs {
 #[derive(Debug, Clone, Parser)]
 pub struct ReportArgs {
     #[arg(long)]
-    pub out: PathBuf,
+    pub out: Option<PathBuf>,
     /// Print each task's model patch (truncated to 20 lines) after the summary table
     #[arg(long, default_value_t = false)]
     pub show_patches: bool,
@@ -155,13 +155,20 @@ impl RunArgs {
             );
         }
 
-        if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&self.timeout_secs) {
+        let timeout_secs = self.timeout_secs.ok_or_else(|| {
+            "--timeout-secs is required (or set [run] timeout_secs in clawmark.toml)".to_string()
+        })?;
+        if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
             return Err(format!(
                 "--timeout-secs must be between {MIN_TIMEOUT_SECS} and {MAX_TIMEOUT_SECS}"
             ));
         }
 
-        validate_run_out_dir(&self.out)?;
+        let out = self
+            .out
+            .as_ref()
+            .ok_or_else(|| "--out is required (or set [run] out in clawmark.toml)".to_string())?;
+        validate_run_out_dir(out)?;
 
         let parallel = match self.parallel {
             None => 1,
@@ -177,8 +184,8 @@ impl RunArgs {
 
         Ok(ValidatedRunArgs {
             variants,
-            timeout_secs: self.timeout_secs,
-            out: self.out.clone(),
+            timeout_secs,
+            out: out.clone(),
             parallel,
         })
     }
@@ -324,7 +331,10 @@ impl RunArgs {
 
 impl ReportArgs {
     pub fn validate(&self) -> Result<(), String> {
-        validate_report_out_dir(&self.out)
+        let out = self.out.as_ref().ok_or_else(|| {
+            "--out is required (or set [report] out in clawmark.toml)".to_string()
+        })?;
+        validate_report_out_dir(out)
     }
 }
 
@@ -477,8 +487,8 @@ mod tests {
             variants: Vec::new(),
             variant_models: Vec::new(),
             variant_agents: Vec::new(),
-            timeout_secs: 300,
-            out,
+            timeout_secs: Some(300),
+            out: Some(out),
             parallel: None,
         }
     }
@@ -561,7 +571,7 @@ mod tests {
         let a = write_file(dir.path(), "a.md", "a");
         let b = write_file(dir.path(), "b.md", "b");
         let args = RunArgs {
-            timeout_secs: 0,
+            timeout_secs: Some(0),
             ..valid_alias_run_args(dir.path(), a, b, "out")
         };
         let err = args
@@ -574,7 +584,7 @@ mod tests {
     fn report_requires_existing_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let args = ReportArgs {
-            out: dir.path().join("missing"),
+            out: Some(dir.path().join("missing")),
             show_patches: false,
         };
         let err = args.validate().expect_err("expected validation error");
@@ -585,7 +595,7 @@ mod tests {
     fn report_accepts_existing_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let args = ReportArgs {
-            out: dir.path().to_path_buf(),
+            out: Some(dir.path().to_path_buf()),
             show_patches: false,
         };
         args.validate().expect("validation should succeed");

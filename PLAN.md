@@ -286,7 +286,6 @@ pedantic  = "warn"
 **Dropped:**
 - `chrono` — use `std::time::SystemTime::now().duration_since(UNIX_EPOCH)` as `u64` epoch seconds
 - `tokio` — v1 is serial; use blocking `std::process::Command`
-- `toml` — all run parameters are required CLI args
 - `anyhow` and `thiserror` — v1 stores plain error messages instead of rich internal error types
 
 ### Dependency Rationale
@@ -297,6 +296,7 @@ pedantic  = "warn"
 | `serde` + `serde_json` | Serialize/deserialize `RunRecord`, predictions, harness output |
 | `tempfile` | `TempDir` auto-deletes on drop; `NamedTempFile` enables atomic writes |
 | `sha2` + `hex` | SHA-256 of variant content for traceability in output |
+| `toml` (parse only, no serde) | Parse optional `clawmark.toml` config file; value-based API avoids extra derive deps |
 
 ---
 
