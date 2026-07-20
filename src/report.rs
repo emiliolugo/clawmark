@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fmt::Write as FmtWrite;
+use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,8 @@ use crate::results::{
 };
 use crate::runner::RunRecord;
 use crate::swebench::SMOKE_INSTANCE_IDS;
+
+pub const STATUS_FILE: &str = ".status";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRow {
@@ -241,6 +245,32 @@ pub fn write_report_json(out: &Path, report: &Report) -> Result<(), String> {
     write_atomic_json(&out.join(REPORT_FILE), report)
 }
 
+/// Write `<out>/.status` with the run outcome in key=value pairs separated by
+/// `"; "`.
+///
+/// Format: `winner=<label>; <label1>_resolved=N; <label2>_resolved=N; ...`
+///
+/// The winner is the first variant in the sorted leaderboard (highest resolve
+/// rate, tie-broken on cost-per-resolve then label). Variant labels are written
+/// exactly as they appear in the report (lowercase by convention for `A`/`B`
+/// runs). The order of the `_resolved` pairs follows the leaderboard ranking.
+pub fn write_status_file(out: &Path, report: &Report) -> Result<(), String> {
+    let winner = report
+        .variants
+        .first()
+        .ok_or_else(|| "report contains no variants".to_string())?;
+
+    let mut content = format!("winner={}", winner.label);
+    for variant in &report.variants {
+        write!(content, "; {}_resolved={}", variant.label, variant.resolved)
+            .expect("writing to String is infallible");
+    }
+    content.push('\n');
+
+    fs::write(out.join(STATUS_FILE), &content)
+        .map_err(|e| format!("failed to write .status file: {e}"))
+}
+
 pub fn render_patches(out: &Path) -> Result<(), String> {
     let records = load_run_records(&out.join(RUN_RECORDS_FILE))?;
     let variants = load_variants_manifest(&out.join(VARIANTS_FILE))?;
@@ -386,5 +416,97 @@ mod tests {
         .expect("b");
         let err = compute_report(dir.path()).expect_err("expected v1 rejection");
         assert!(err.contains("run produced with clawmark v1"));
+    }
+
+    #[test]
+    fn status_file_two_variant_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let variants = vec![
+            ("a".to_string(), "sonnet".to_string()),
+            ("b".to_string(), "haiku".to_string()),
+        ];
+        let harnesses = vec![
+            (
+                "a".to_string(),
+                harness(&["astropy__astropy-12907", "astropy__astropy-14182"]),
+            ),
+            ("b".to_string(), harness(&["astropy__astropy-12907"])),
+        ];
+        let report = aggregate_report(&variants, &harnesses, &[]);
+        write_status_file(dir.path(), &report).expect("write status");
+
+        let contents = std::fs::read_to_string(dir.path().join(STATUS_FILE)).expect("read status");
+        // `a` wins (2 resolved vs 1); per-variant pairs follow leaderboard order
+        assert_eq!(contents, "winner=a; a_resolved=2; b_resolved=1\n");
+    }
+
+    #[test]
+    fn status_file_b_wins_tiebreak_by_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let variants = vec![
+            ("a".to_string(), "m1".to_string()),
+            ("b".to_string(), "m2".to_string()),
+        ];
+        let harnesses = vec![
+            ("a".to_string(), harness(&["astropy__astropy-12907"])),
+            ("b".to_string(), harness(&["astropy__astropy-12907"])),
+        ];
+        let records = vec![
+            make_record(
+                "a",
+                1.0,
+                Some(ClaudeUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                    cost_usd: Some(2.0),
+                }),
+            ),
+            make_record(
+                "b",
+                1.0,
+                Some(ClaudeUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                    cost_usd: Some(1.0),
+                }),
+            ),
+        ];
+        let report = aggregate_report(&variants, &harnesses, &records);
+        write_status_file(dir.path(), &report).expect("write status");
+
+        let contents = std::fs::read_to_string(dir.path().join(STATUS_FILE)).expect("read status");
+        // `b` wins tiebreak (lower cost-per-resolve)
+        assert_eq!(contents, "winner=b; b_resolved=1; a_resolved=1\n");
+    }
+
+    #[test]
+    fn status_file_n_variant_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let variants = vec![
+            ("alpha".to_string(), "sonnet".to_string()),
+            ("beta".to_string(), "haiku".to_string()),
+            ("gamma".to_string(), "opus".to_string()),
+        ];
+        let harnesses = vec![
+            ("alpha".to_string(), harness(&["astropy__astropy-12907"])),
+            (
+                "beta".to_string(),
+                harness(&["astropy__astropy-12907", "astropy__astropy-14182"]),
+            ),
+            ("gamma".to_string(), harness(&[])),
+        ];
+        let report = aggregate_report(&variants, &harnesses, &[]);
+        write_status_file(dir.path(), &report).expect("write status");
+
+        let contents = std::fs::read_to_string(dir.path().join(STATUS_FILE)).expect("read status");
+        // `beta` wins (2 resolved); gamma last (0)
+        assert_eq!(
+            contents,
+            "winner=beta; beta_resolved=2; alpha_resolved=1; gamma_resolved=0\n"
+        );
     }
 }
